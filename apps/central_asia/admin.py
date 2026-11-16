@@ -27,7 +27,7 @@ class CentralAsiaPostAdmin(admin.ModelAdmin):
         }),
         ('Manba', {
             'fields': ('source', 'source_url', 'source_link',
-                       'source_slug', 'source_category', 'doi', 'last_scraped_at'),
+                       'source_slug', 'source_category', 'last_scraped_at'),
         }),
         ('Tarkib (HTML)', {
             'fields': ('content', 'content_preview'),

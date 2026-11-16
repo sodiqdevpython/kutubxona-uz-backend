@@ -140,21 +140,21 @@ AUTHORS = [
 ]
 
 # ── Jurnal sonlari ────────────────────────────────────────────────────────────
-# (volume, number, year, season, date_label, palette, is_current, is_upcoming)
+# (volume, number, year, date_label, palette, is_current, is_upcoming)
 
 ISSUES = [
-    (42, 1, 2026, "Bahor", "Mart 2026",      0, True,  False),
-    (42, 2, 2026, "Yoz",   "Iyun 2026",      1, False, True),
-    (42, 3, 2026, "Kuz",   "Sentabr 2026",   2, False, True),
-    (42, 4, 2026, "Qish",  "Dekabr 2026",    3, False, True),
-    (41, 1, 2025, "Bahor", "Mart 2025",      1, False, False),
-    (41, 2, 2025, "Yoz",   "Iyun 2025",      4, False, False),
-    (41, 3, 2025, "Kuz",   "Sentabr 2025",   5, False, False),
-    (41, 4, 2025, "Qish",  "Dekabr 2025",    0, False, False),
-    (40, 1, 2024, "Bahor", "Mart 2024",      3, False, False),
-    (40, 2, 2024, "Yoz",   "Iyun 2024",      2, False, False),
-    (40, 3, 2024, "Kuz",   "Sentabr 2024",   1, False, False),
-    (40, 4, 2024, "Qish",  "Dekabr 2024",    4, False, False),
+    (42, 1, 2026, "Mart 2026",      0, True,  False),
+    (42, 2, 2026, "Iyun 2026",      1, False, True),
+    (42, 3, 2026, "Sentabr 2026",   2, False, True),
+    (42, 4, 2026, "Dekabr 2026",    3, False, True),
+    (41, 1, 2025, "Mart 2025",      1, False, False),
+    (41, 2, 2025, "Iyun 2025",      4, False, False),
+    (41, 3, 2025, "Sentabr 2025",   5, False, False),
+    (41, 4, 2025, "Dekabr 2025",    0, False, False),
+    (40, 1, 2024, "Mart 2024",      3, False, False),
+    (40, 2, 2024, "Iyun 2024",      2, False, False),
+    (40, 3, 2024, "Sentabr 2024",   1, False, False),
+    (40, 4, 2024, "Dekabr 2024",    4, False, False),
 ]
 
 # ── Maqolalar ─────────────────────────────────────────────────────────────────
@@ -371,24 +371,23 @@ class Command(BaseCommand):
         self.stdout.write("\n[3/5] Jurnal sonlari…")
         journal, created = Journal.objects.get_or_create(
             title="Kutubxona Arxivi",
-            defaults={"issn": "2181-1394"},
         )
         self.ok(f"Jurnal: {journal.title}" + (" (yangi)" if created else " (mavjud)"))
 
         issue_map: dict[tuple, Issue] = {}
-        for vol, n, year, season, date_label, palette, is_current, is_upcoming in ISSUES:
+        for vol, n, year, date_label, palette, is_current, is_upcoming in ISSUES:
             issue, created = Issue.objects.get_or_create(
                 journal=journal, volume=vol, number=n,
                 defaults=dict(
-                    year=year, season=season, date_label=date_label,
+                    year=year, date_label=date_label,
                     palette=palette, is_current=is_current, is_upcoming=is_upcoming,
                 ),
             )
             issue_map[(vol, n)] = issue
             if created:
-                self.ok(f"Vol.{vol} №{n} {year} ({season})")
+                self.ok(f"{year}-yil {vol}-son, № {n}")
             else:
-                self.info(f"Vol.{vol} №{n} — allaqachon mavjud")
+                self.info(f"{vol}-son, № {n} — allaqachon mavjud")
 
         # ── 4. Maqolalar ──────────────────────────────────────────────
 

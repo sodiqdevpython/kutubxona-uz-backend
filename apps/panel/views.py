@@ -1,3 +1,5 @@
+import re
+
 from django.db.models import Q
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema, extend_schema_view
@@ -277,7 +279,7 @@ class AdminAuthorDetailView(APIView):
             'id': str(a.id), 'title': a.title, 'slug': a.slug, 'year': a.year, 'quarter': a.quarter,
             'published_at': a.published_at.isoformat() if a.published_at else None,
             'issue_label': f'{a.issue.year} № {a.issue.number}' if a.issue else None,
-            'doi': a.doi, 'views': a.views,
+            'views': a.views,
             'page_start': a.page_start, 'page_end': a.page_end,
         } for a in arts[:30]]
         pending = subs.filter(status='pending').first()
@@ -384,13 +386,13 @@ class AdminSubmissionApproveView(APIView):
             issue_id?: uuid, page_start?: int, page_end?: int, udk?: str,
             notify?: bool (standart true) }
     Maqola yaratadi, keywords ni Keyword jadvaliga ko'chiradi, category belgilaydi.
-    issue_id berilsa darhol songa biriktiradi va DOI yaratadi (Figma: «Tasdiqlash va joylash»).
+    issue_id berilsa darhol songa biriktiradi (Figma: «Tasdiqlash va joylash»).
     """
     permission_classes = [IsStaff]
 
     def post(self, request, pk):
         from .dashboard import invalidate_dashboard
-        from .doi import attach_to_issue, parse_int
+        from .attach import attach_to_issue, parse_int
 
         try:
             sub = ArticleSubmission.objects.select_related('author').get(pk=pk)
@@ -476,7 +478,7 @@ class AdminSubmissionApproveView(APIView):
                 sub.article.category = category
                 sub.article.save(update_fields=['category', 'updated_at'])
 
-        # ── Sahifalar, UDK, songa biriktirish + DOI ───────────────────────────
+        # ── Sahifalar, UDK, songa biriktirish ─────────────────────────────────
         article = sub.article
         changed = []
         if page_start:
@@ -716,7 +718,7 @@ class AdminJournalListView(APIView):
 
     def get(self, request):
         journals = Journal.objects.all()
-        return Response([{'id': str(j.id), 'title': j.title, 'issn': j.issn} for j in journals])
+        return Response([{'id': str(j.id), 'title': j.title} for j in journals])
 
 
 # operationId to'qnashuvi bo'lmasligi uchun: /issues/ (list) va /issues/{id}/ (detail)
@@ -883,7 +885,7 @@ class AdminIssueAssignArticleView(APIView):
 
         site_url    = getattr(settings, 'SITE_URL', 'http://localhost:5173').rstrip('/')
         article_url = f"{site_url}/articles/{article.slug}"
-        issue_label = f"Vol.{issue.volume} №{issue.number} ({issue.year})"
+        issue_label = f"№ {issue.number} ({issue.year}-yil {issue.volume}-son)"
         text = (
             f"📰 <b>Maqolangiz jurnalda chiqdi!</b>\n\n"
             f"📄 <i>{article.title}</i>\n"
@@ -915,13 +917,68 @@ class AdminIssueRemoveArticleView(APIView):
         return Response(status=204)
 
 
+def _bump_public_cache():
+    from utils.cache import NS_AUTHORS, NS_CATALOG, bump
+    bump(NS_CATALOG)
+    bump(NS_AUTHORS)
+
+
+def _apply_authors(article, raw, source='manual'):
+    """
+    `authors` payloadini maqolaga qo'llaydi: profillar tartib bilan, profilsiz
+    ismlar `author_names` ga. Payload berilmagan bo'lsa hech narsa o'zgarmaydi.
+    Xato bo'lsa AuthorsPayloadError ko'taradi.
+    """
+    from .attach import parse_authors_payload, resolve_authors
+
+    items = parse_authors_payload(raw)
+    if items is None:
+        return False
+    profiles, texts = resolve_authors(items, source=source)
+    article.set_authors(profiles)
+    article.author_names = ', '.join(texts)
+    article.save(update_fields=['author_names', 'updated_at'])
+    return True
+
+
+def _apply_category(request):
+    cat_id   = request.data.get('category_id')
+    cat_name = (request.data.get('category_name') or '').strip()
+    if cat_id:
+        return Category.objects.filter(pk=cat_id).first()
+    if cat_name:
+        return Category.objects.get_or_create(name=cat_name)[0]
+    return None
+
+
+def _set_keywords(article, raw: str) -> None:
+    article.keywords.clear()
+    for name in Keyword.parse_csv(raw or ''):
+        kw = Keyword.objects.filter(name__iexact=name).first() or Keyword.objects.create(name=name)
+        article.keywords.add(kw)
+
+
+def _refresh_content(article) -> None:
+    """Fayl → HTML (article detail fallback uchun)."""
+    if not article.source_file:
+        return
+    try:
+        html = article.parse_source_file()
+        if html:
+            article.content = html
+            article.save(update_fields=['content', 'updated_at'])
+    except Exception:
+        pass
+
+
 class AdminArticleCreateView(APIView):
     """
     POST /api/admin/articles/  (multipart)
-    Maqolani qo'lda yaratish. Muallif ixtiyoriy (noma'lum bo'lishi mumkin).
+    Maqolani qo'lda yaratish.
     Maydonlar:
       title*          — sarlavha
-      author_names    — mualliflar (matn, vergul bilan; ixtiyoriy)
+      authors         — JSON ro'yxat: [{"id"} | {"new": true, "name", "role", "org"} | {"text"}]
+      author_names    — eski usul: mualliflar matni, vergul bilan (profilsiz)
       excerpt         — annotatsiya (ixtiyoriy)
       keywords        — kalit so'zlar (vergul bilan; ixtiyoriy)
       category_id / category_name — yo'nalish (ixtiyoriy)
@@ -933,18 +990,15 @@ class AdminArticleCreateView(APIView):
     permission_classes = [IsStaff]
 
     def post(self, request):
+        from django.db import transaction
+        from .attach import AuthorsPayloadError, attach_to_issue, parse_int
+        from .dashboard import invalidate_dashboard
+
         title = (request.data.get('title') or '').strip()
         if not title:
             return Response({'error': 'Sarlavha talab qilinadi'}, status=400)
 
-        # ── Category ──────────────────────────────────────────────────────────
-        category = None
-        cat_id   = request.data.get('category_id')
-        cat_name = (request.data.get('category_name') or '').strip()
-        if cat_id:
-            category = Category.objects.filter(pk=cat_id).first()
-        elif cat_name:
-            category, _ = Category.objects.get_or_create(name=cat_name)
+        category = _apply_category(request)
 
         # ── Jurnal soni (ixtiyoriy) ───────────────────────────────────────────
         issue = None
@@ -954,41 +1008,32 @@ class AdminArticleCreateView(APIView):
             if not issue:
                 return Response({'error': 'Jurnal soni topilmadi'}, status=404)
 
-        from .dashboard import invalidate_dashboard
-        from .doi import attach_to_issue, parse_int
+        try:
+            with transaction.atomic():
+                article = Article(
+                    title=title,
+                    excerpt=(request.data.get('excerpt') or '').strip(),
+                    references=(request.data.get('references') or '').strip(),
+                    author_names=(request.data.get('author_names') or '').strip(),
+                    udk=(request.data.get('udk') or '').strip(),
+                    page_start=parse_int(request.data.get('page_start')),
+                    page_end=parse_int(request.data.get('page_end')),
+                    category=category,
+                    year=issue.year if issue else timezone.now().year,
+                )
+                if 'source_file' in request.FILES:
+                    article.source_file = request.FILES['source_file']
+                if issue:
+                    attach_to_issue(article, issue)
+                article.save()
+                _apply_authors(article, request.data.get('authors'))
+                _set_keywords(article, request.data.get('keywords') or '')
+        except AuthorsPayloadError as exc:
+            return Response({'error': str(exc)}, status=400)
 
-        article = Article(
-            title=title,
-            excerpt=(request.data.get('excerpt') or '').strip(),
-            references=(request.data.get('references') or '').strip(),
-            author_names=(request.data.get('author_names') or '').strip(),
-            udk=(request.data.get('udk') or '').strip(),
-            page_start=parse_int(request.data.get('page_start')),
-            page_end=parse_int(request.data.get('page_end')),
-            category=category,
-            year=issue.year if issue else timezone.now().year,
-        )
-        if 'source_file' in request.FILES:
-            article.source_file = request.FILES['source_file']
-        if issue:
-            attach_to_issue(article, issue)
-        article.save()
         invalidate_dashboard()
-
-        # Keywords → Keyword jadvali
-        for name in Keyword.parse_csv(request.data.get('keywords') or ''):
-            kw = Keyword.objects.filter(name__iexact=name).first() or Keyword.objects.create(name=name)
-            article.keywords.add(kw)
-
-        # Fayl → HTML (article detail fallback uchun)
-        if article.source_file:
-            try:
-                html = article.parse_source_file()
-                if html:
-                    article.content = html
-                    article.save(update_fields=['content', 'updated_at'])
-            except Exception:
-                pass
+        _refresh_content(article)
+        _bump_public_cache()
 
         return Response({
             'id':        str(article.id),
@@ -996,6 +1041,146 @@ class AdminArticleCreateView(APIView):
             'slug':      article.slug,
             'issue_id':  str(issue.id) if issue else None,
         }, status=201)
+
+
+class AdminArticleDetailView(APIView):
+    """
+    GET    /api/admin/articles/<pk>/ — tahrirlash sahifasi uchun maqola.
+    PATCH  /api/admin/articles/<pk>/ — maydonlarni yangilash (multipart yoki JSON).
+           Berilgan maydonlargina o'zgaradi: title, excerpt, references, udk,
+           page_start, page_end, keywords (vergul bilan), category_id / category_name,
+           issue_id, authors (JSON ro'yxat — AdminArticleCreateView kabi), source_file.
+    """
+    from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
+    parser_classes     = [MultiPartParser, FormParser, JSONParser]
+    permission_classes = [IsStaff]
+
+    def _get(self, pk):
+        return (Article.objects.select_related('category', 'issue')
+                .prefetch_related('authors', 'keywords').filter(pk=pk).first())
+
+    def _out(self, request, article):
+        from .serializers import AdminArticleEditSerializer
+        return AdminArticleEditSerializer(self._get(article.pk), context={'request': request}).data
+
+    def get(self, request, pk):
+        article = self._get(pk)
+        if not article:
+            return Response({'error': 'Maqola topilmadi'}, status=404)
+        return Response(self._out(request, article))
+
+    def patch(self, request, pk):
+        from django.db import transaction
+        from .attach import AuthorsPayloadError, attach_to_issue, parse_int
+        from .dashboard import invalidate_dashboard
+
+        article = self._get(pk)
+        if not article:
+            return Response({'error': 'Maqola topilmadi'}, status=404)
+        data = request.data
+
+        if 'title' in data:
+            title = (data.get('title') or '').strip()
+            if not title:
+                return Response({'error': 'Sarlavha talab qilinadi'}, status=400)
+            article.title = title
+        for f in ('excerpt', 'references', 'udk'):
+            if f in data:
+                setattr(article, f, (data.get(f) or '').strip())
+        for f in ('page_start', 'page_end'):
+            if f in data:
+                setattr(article, f, parse_int(data.get(f)))
+        if article.page_start and article.page_end and article.page_end >= article.page_start:
+            article.pages = article.page_end - article.page_start + 1
+        if 'category_id' in data or 'category_name' in data:
+            article.category = _apply_category(request)
+        if 'issue_id' in data:
+            issue_id = data.get('issue_id')
+            if issue_id:
+                issue = Issue.objects.filter(pk=issue_id).first()
+                if not issue:
+                    return Response({'error': 'Jurnal soni topilmadi'}, status=404)
+                if issue.pk != article.issue_id:
+                    attach_to_issue(article, issue)
+            else:
+                article.issue = None
+                article.published_at = None
+        file_changed = 'source_file' in request.FILES
+        if file_changed:
+            article.source_file = request.FILES['source_file']
+
+        try:
+            with transaction.atomic():
+                article.save()
+                _apply_authors(article, data.get('authors'))
+                if 'keywords' in data:
+                    _set_keywords(article, data.get('keywords') or '')
+        except AuthorsPayloadError as exc:
+            return Response({'error': str(exc)}, status=400)
+
+        if file_changed:
+            _refresh_content(article)
+        invalidate_dashboard()
+        _bump_public_cache()
+        return Response(self._out(request, article))
+
+
+class AdminAuthorSearchView(APIView):
+    """
+    GET /api/admin/authors/search/?q=…&limit=8&no_telegram=1
+    Muallif tanlagich uchun tezkor qidiruv: to'liq mos, keyin boshlanishi mos,
+    keyin qolganlari. `no_telegram=1` — Telegram profillarini chiqarmaydi (parser).
+    """
+    permission_classes = [IsStaff]
+
+    def get(self, request):
+        from django.db.models import Case, Count, IntegerField, When
+        from .serializers import AdminAuthorBriefSerializer
+
+        q = (request.query_params.get('q') or '').strip()
+        try:
+            limit = max(1, min(int(request.query_params.get('limit', 8)), 30))
+        except (TypeError, ValueError):
+            limit = 8
+        qs = Author.objects.all()
+        if request.query_params.get('no_telegram') in ('1', 'true'):
+            qs = qs.filter(telegram_chat_id__isnull=True)
+        if q:
+            qs = qs.filter(search_q(q, ['name', 'org', 'telegram_username']))
+            word = r'(^|[\s\-])' + re.escape(q)
+            qs = qs.annotate(_rank=Case(
+                When(name__iexact=q, then=0),
+                When(name__istartswith=q, then=1),
+                When(name__iregex=word, then=2),
+                default=3, output_field=IntegerField(),
+            )).order_by('_rank', 'name')
+        else:
+            qs = qs.order_by('name')
+        qs = qs.annotate(_article_count=Count('articles', distinct=True))[:limit]
+        return Response(AdminAuthorBriefSerializer(qs, many=True, context={'request': request}).data)
+
+
+class AdminAuthorResolveView(APIView):
+    """
+    POST /api/admin/authors/resolve/  {"text": "A. Umarov, D. Hamroyeva", "no_telegram": false}
+    Vergul bilan yozilgan mualliflarni ajratadi va har biriga mos profillarni beradi:
+    [{"name", "exact": <profil>|null, "matches": [<profil>, …]}]
+    """
+    permission_classes = [IsStaff]
+
+    def post(self, request):
+        from utils.journal_parser import normalize
+        from .dedup import author_candidates, split_author_names
+        from .serializers import AdminAuthorBriefSerializer
+
+        no_tg = request.data.get('no_telegram') in (True, 'true', '1', 1)
+        out = []
+        for name in split_author_names(request.data.get('text') or '')[:30]:
+            cands = author_candidates(name, include_telegram=not no_tg)
+            data = AdminAuthorBriefSerializer(cands[:6], many=True, context={'request': request}).data
+            exact = next((d for d, c in zip(data, cands) if normalize(c.name) == normalize(name)), None)
+            out.append({'name': name, 'exact': exact, 'matches': data})
+        return Response(out)
 
 
 class AdminArticleTrainAIView(APIView):
@@ -1060,6 +1245,7 @@ class AdminIssueParsePdfView(APIView):
         import logging
         logger = logging.getLogger(__name__)
         from django.core.files.base import ContentFile
+        from django.core.files.storage import default_storage
         from utils.journal_parser import parse_journal
 
         try:
@@ -1094,7 +1280,7 @@ class AdminIssueParsePdfView(APIView):
         for c in candidates:
             pa = ParsedArticle(
                 issue=issue, order=c['order'], section=c['section'] or '',
-                title=c['title'] or '', author_name=c['author_name'] or '',
+                title=c['title'] or '', author_name=(c['author_name'] or '')[:500],
                 extra_info=c['extra_info'] or '',
                 start_page=c['start_page'], end_page=c['end_page'],
             )
@@ -1102,6 +1288,19 @@ class AdminIssueParsePdfView(APIView):
             pa.article_pdf.save(f'{base}.pdf', ContentFile(c['article_pdf_bytes']), save=False)
             if c.get('photo_png_bytes'):
                 pa.photo.save(f'{base}.png', ContentFile(c['photo_png_bytes']), save=False)
+            # Har bir muallif: lavozim + o'z rasmi (birinchisining rasmi — pa.photo)
+            meta = []
+            for j, au in enumerate(c.get('authors') or []):
+                photo = ''
+                if j == 0 and pa.photo:
+                    photo = pa.photo.name
+                elif au.get('photo_png_bytes'):
+                    photo = default_storage.save(
+                        f"parsed/photos/{timezone.now():%Y/%m}/{base}-{j + 1}.png",
+                        ContentFile(au['photo_png_bytes']),
+                    )
+                meta.append({'name': au['name'], 'info': au['info'] or '', 'photo': photo})
+            pa.authors_meta = meta
             pa.save()
             created.append(pa)
 
@@ -1160,16 +1359,24 @@ class AdminParsedSaveView(APIView):
     """
     POST /api/admin/parsed/<pk>/save/
     Body: {
-      author_mode: 'existing' | 'new' | 'none',
-      author_id?: uuid,                    # existing uchun
-      author?: {name, role, org, degree, bio},  # new uchun
-      title?, author_name?, extra_info?    # tahrirlangan maydonlar (ixtiyoriy)
+      authors: [                                   # tartib — maqoladagi tartib
+        {"id": uuid, "parsed_index"?: int}                          # mavjud profil
+        {"new": true, "name", "role", "org", "degree", "bio", "parsed_index"?}  # yangi
+        {"text": "Ism Familiya"}                                    # profilsiz
+      ],
+      title?, author_name?, extra_info?, section?  # tahrirlangan maydonlar (ixtiyoriy)
     }
-    Nomzoddan Article yaratadi va muallifni biriktiradi (mavjud yoki yangi profil).
+    Nomzoddan Article yaratadi va BARCHA mualliflarni alohida biriktiradi.
+    `parsed_index` — parser ajratgan qaysi muallif (rasm shu yerdan olinadi).
+    Telegram profillari parser maqolasiga biriktirilmaydi.
     """
     permission_classes = [IsStaff]
 
     def post(self, request, pk):
+        from django.db import transaction
+        from .attach import AuthorsPayloadError, parse_authors_payload
+        from .dedup import parsed_authors
+
         try:
             pa = ParsedArticle.objects.select_related('issue').get(pk=pk)
         except ParsedArticle.DoesNotExist:
@@ -1183,67 +1390,86 @@ class AdminParsedSaveView(APIView):
             if f in request.data and request.data.get(f) is not None:
                 setattr(pa, f, request.data.get(f))
 
+        try:
+            items = parse_authors_payload(request.data.get('authors'))
+        except AuthorsPayloadError as exc:
+            return Response({'error': str(exc)}, status=400)
+        if items is None:
+            # Ro'yxat berilmasa — parser ajratgan har bir ism profilsiz matn bo'ladi
+            items = [{'text': a['name']} for a in parsed_authors(pa)]
+
+        photos = [a['photo'] for a in parsed_authors(pa)]
+
+        def photo_for(item):
+            try:
+                idx = int(item.get('parsed_index'))
+            except (TypeError, ValueError):
+                return ''
+            return photos[idx] if 0 <= idx < len(photos) else ''
+
         issue = pa.issue
-        mode  = request.data.get('author_mode', 'new')
+        with transaction.atomic():
+            # ── Mualliflarni aniqlash ─────────────────────────────────────────
+            profiles, texts = [], []
+            ids = [str(i['id']) for i in items if i.get('id')]
+            found = {str(a.pk): a for a in Author.objects.filter(pk__in=ids, telegram_chat_id__isnull=True)}
+            for item in items:
+                if item.get('id'):
+                    author = found.get(str(item['id']))
+                    if author is None:
+                        transaction.set_rollback(True)
+                        return Response(
+                            {'error': 'Tanlangan profil topilmadi (yoki Telegramga tegishli)'},
+                            status=400,
+                        )
+                    # Profilda rasm yo'q bo'lsa — parser ajratgan rasmni qo'yamiz
+                    photo = photo_for(item)
+                    if not author.avatar and photo:
+                        author.avatar = photo
+                        author.save(update_fields=['avatar', 'updated_at'])
+                    profiles.append(author)
+                elif item.get('new'):
+                    name = str(item.get('name') or '').strip()[:200]
+                    if not name:
+                        continue
+                    author = Author(
+                        source='parser', name=name,
+                        role=str(item.get('role') or '').strip()[:200],
+                        org=str(item.get('org') or '').strip()[:300],
+                        degree=str(item.get('degree') or '').strip()[:200],
+                        bio=str(item.get('bio') or '').strip(),
+                    )
+                    photo = photo_for(item)
+                    if photo:
+                        author.avatar = photo
+                    author.save()
+                    profiles.append(author)
+                else:
+                    name = str(item.get('text') or item.get('name') or '').strip()[:200]
+                    if name:
+                        texts.append(name)
 
-        # ── Muallifni aniqlash ────────────────────────────────────────────────
-        author = None
-        if mode == 'existing':
-            author = (
-                Author.objects
-                .filter(pk=request.data.get('author_id'), telegram_chat_id__isnull=True)
-                .first()
+            # ── Maqola yaratish ───────────────────────────────────────────────
+            # Jurnal rubrikasi — maqolaning yo'nalishi; bet oralig'i ham parserdan keladi
+            section = sentence_case(pa.section or '')
+            category = Category.objects.get_or_create(name=section)[0] if section else None
+            first_name = profiles[0].name if profiles else (texts[0] if texts else '')
+            article = Article(
+                title=repair_title(pa.title) or (f'{first_name} maqolasi' if first_name else 'Maqola'),
+                year=issue.year,
+                img_variant=(pa.order or 1) % 4,
+                issue=issue,
+                category=category,
+                page_start=pa.start_page,
+                page_end=pa.end_page,
+                pages=(pa.end_page - pa.start_page + 1) if pa.start_page and pa.end_page else 0,
+                published_at=timezone.now().date(),
+                author_names=', '.join(texts),
             )
-            if not author:
-                return Response(
-                    {'error': 'Tanlangan profil topilmadi (yoki Telegramga tegishli)'},
-                    status=400,
-                )
-            # Profilda rasm yo'q bo'lsa — parser ajratgan rasmni qo'yamiz
-            if not author.avatar and pa.photo:
-                author.avatar = pa.photo.name
-                author.save(update_fields=['avatar', 'updated_at'])
-        elif mode == 'new':
-            ap   = request.data.get('author') or {}
-            if not isinstance(ap, dict):
-                ap = {}
-            name = (ap.get('name') or pa.author_name or '').strip() or "Noma'lum muallif"
-            author = Author(
-                source='parser',
-                name=name,
-                role=(ap.get('role') or '').strip(),
-                org=(ap.get('org') or '').strip(),
-                degree=(ap.get('degree') or '').strip(),
-                bio=(ap.get('bio') or pa.extra_info or '').strip(),
-            )
-            if pa.photo:
-                author.avatar = pa.photo.name
-            author.save()
-        # mode == 'none' -> profil biriktirilmaydi (faqat matn nomi)
-
-        # ── Maqola yaratish ───────────────────────────────────────────────────
-        # Jurnal rubrikasi — maqolaning yo'nalishi; bet oralig'i ham parserdan keladi
-        section = sentence_case(pa.section or '')
-        category = Category.objects.get_or_create(name=section)[0] if section else None
-        article = Article(
-            title=repair_title(pa.title) or (f'{pa.author_name} maqolasi' if pa.author_name else 'Maqola'),
-            year=issue.year,
-            img_variant=(pa.order or 1) % 4,
-            issue=issue,
-            category=category,
-            page_start=pa.start_page,
-            page_end=pa.end_page,
-            pages=(pa.end_page - pa.start_page + 1) if pa.start_page and pa.end_page else 0,
-            published_at=timezone.now().date(),
-        )
-        if pa.article_pdf:
-            article.source_file = pa.article_pdf.name
-        if not author:
-            article.author_names = pa.author_name or ''
-        article.save()
-
-        if author:
-            article.authors.add(author)
+            if pa.article_pdf:
+                article.source_file = pa.article_pdf.name
+            article.save()
+            article.set_authors(profiles)
 
         # PDF/DOCX -> HTML (detalda fallback; PDF bo'lsa PdfViewer ko'rsatadi)
         try:
@@ -1257,5 +1483,6 @@ class AdminParsedSaveView(APIView):
         pa.status  = 'saved'
         pa.article = article
         pa.save()
+        _bump_public_cache()
 
         return Response(ParsedArticleSerializer(pa, context={'request': request}).data)

@@ -22,7 +22,6 @@ from .models import Article
 STATIC_PATHS = ['/', '/articles', '/archive', '/authors', '/central-asia',
                 '/about', '/about/board', '/about/policy', '/about/guide']
 SITE_NAME = 'Kutubxona.uz'
-SITE_ISSN = '2181-1732'
 BODY_LIMIT = 60000
 
 
@@ -82,7 +81,7 @@ def home_page(request):
     issues = Issue.objects.filter(is_upcoming=False).select_related('journal').order_by('-year', '-number')
     return render(request, 'seo/home.html', {
         'site_name': SITE_NAME, 'canonical': f'{_site()}/', 'issues': issues,
-        'issn': SITE_ISSN, 'lang': 'uz-Latn',
+        'lang': 'uz-Latn',
     })
 
 
@@ -93,7 +92,7 @@ def article_page(request, slug):
         slug=slug, issue__isnull=False,
     )
     issue = article.issue
-    authors = [a.name for a in article.authors.all().order_by('articleauthor__order')] or article.author_names_list
+    authors = article.all_author_names
     canonical = f'{_site()}/articles/{article.slug}'
     return render(request, 'seo/article.html', {
         'site_name': SITE_NAME,
@@ -104,7 +103,6 @@ def article_page(request, slug):
         'issue': issue,
         'authors': authors,
         'journal': issue.journal.title,
-        'issn': issue.journal.issn or SITE_ISSN,
         'keywords': [k.name for k in article.keywords.all()],
         'description': article.excerpt or f'{", ".join(authors)}. {issue.journal.title}, {issue.year}, № {issue.number}.',
         'pdf_url': _absolute(request, article.source_file) if article.source_file.name.lower().endswith('.pdf') else '',

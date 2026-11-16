@@ -12,6 +12,16 @@ def _abs_url(field, context):
     return request.build_absolute_uri(field.url) if request else field.url
 
 
+def _storage_url(name, context):
+    """Saqlangan fayl yo'li (str) -> absolute URL yoki None."""
+    if not name:
+        return None
+    from django.core.files.storage import default_storage
+    url = default_storage.url(name)
+    request = context.get('request') if context else None
+    return request.build_absolute_uri(url) if request else url
+
+
 class AdminAuthorSerializer(serializers.ModelSerializer):
     article_count = serializers.SerializerMethodField()
     avatar_url    = serializers.SerializerMethodField()
@@ -64,7 +74,7 @@ class AuthorMatchSerializer(serializers.ModelSerializer):
 class ParsedArticleSerializer(serializers.ModelSerializer):
     article_pdf_url = serializers.SerializerMethodField()
     photo_url       = serializers.SerializerMethodField()
-    matches         = serializers.SerializerMethodField()
+    authors         = serializers.SerializerMethodField()
     article_slug    = serializers.SerializerMethodField()
 
     def get_article_pdf_url(self, obj):
@@ -76,22 +86,35 @@ class ParsedArticleSerializer(serializers.ModelSerializer):
     def get_article_slug(self, obj):
         return obj.article.slug if obj.article else None
 
-    def get_matches(self, obj):
-        from .dedup import author_candidates
-        cands = author_candidates(obj.author_name)
-        return AuthorMatchSerializer(cands, many=True, context=self.context).data
+    def get_authors(self, obj) -> list:
+        """
+        Mundarijadagi «A, B» qatori alohida mualliflarga bo'linadi; har biriga
+        parser topgan lavozim/rasm va mos (qo'lda/parser) profillar beriladi.
+        """
+        from .dedup import author_candidates, parsed_authors
+        out = []
+        for i, a in enumerate(parsed_authors(obj)):
+            cands = author_candidates(a['name'])
+            out.append({
+                'index':     i,
+                'name':      a['name'],
+                'info':      a['info'],
+                'photo_url': _storage_url(a['photo'], self.context),
+                'matches':   AuthorMatchSerializer(cands, many=True, context=self.context).data,
+            })
+        return out
 
     class Meta:
         model  = ParsedArticle
         fields = (
             'id', 'order', 'section', 'title', 'author_name', 'extra_info',
             'start_page', 'end_page', 'status',
-            'article_pdf_url', 'photo_url', 'matches',
+            'article_pdf_url', 'photo_url', 'authors',
             'article_id', 'article_slug', 'created_at',
         )
         read_only_fields = (
             'id', 'order', 'start_page', 'end_page', 'status',
-            'article_pdf_url', 'photo_url', 'matches',
+            'article_pdf_url', 'photo_url', 'authors',
             'article_id', 'article_slug', 'created_at',
         )
 
@@ -104,13 +127,13 @@ class AdminArticleInIssueSerializer(serializers.ModelSerializer):
         return obj.category.name if obj.category else None
 
     def get_authors_label(self, obj):
-        return obj.author_label
+        return ', '.join(obj.all_author_names)
 
     class Meta:
         model  = Article
         fields = (
             'id', 'title', 'slug', 'year', 'quarter',
-            'pages', 'page_start', 'page_end', 'doi', 'views',
+            'pages', 'page_start', 'page_end', 'views',
             'min_read', 'authors_label', 'category_name', 'published_at',
         )
 
@@ -130,7 +153,6 @@ class AdminSubmissionSerializer(serializers.ModelSerializer):
     file_name        = serializers.SerializerMethodField()
     file_size        = serializers.SerializerMethodField()
     author           = serializers.SerializerMethodField()
-    article_doi      = serializers.SerializerMethodField()
     article_pages    = serializers.SerializerMethodField()
 
     def get_article_ai_ready(self, obj) -> bool:
@@ -157,9 +179,6 @@ class AdminSubmissionSerializer(serializers.ModelSerializer):
             'role': a.role, 'org': a.org, 'avatar_idx': a.avatar_idx,
             'avatar_url': self._abs(a.avatar), 'telegram_username': a.telegram_username,
         }
-
-    def get_article_doi(self, obj):
-        return obj.article.doi if obj.article else None
 
     def get_article_pages(self, obj):
         if obj.article and (obj.article.page_start or obj.article.page_end):
@@ -219,7 +238,7 @@ class AdminSubmissionSerializer(serializers.ModelSerializer):
             'author_name', 'author',
             'article_id', 'article_title', 'article_slug',
             'article_category', 'article_issue', 'article_ai_ready',
-            'article_doi', 'article_pages',
+            'article_pages',
             'source_file_url', 'image_url', 'file_name', 'file_size',
         )
 
@@ -256,7 +275,6 @@ class AdminIssueSerializer(serializers.ModelSerializer):
         return request.build_absolute_uri(obj.pdf_file.url) if request else obj.pdf_file.url
 
     pdf_size   = serializers.SerializerMethodField()
-    doi_suffix = serializers.SerializerMethodField()
 
     def get_pdf_size(self, obj):
         if not obj.pdf_file:
@@ -265,9 +283,6 @@ class AdminIssueSerializer(serializers.ModelSerializer):
             return obj.pdf_file.size
         except (OSError, ValueError):
             return None
-
-    def get_doi_suffix(self, obj) -> str:
-        return f'kutubxona.{obj.year}.{obj.number}'
 
     # PDF parser holati: ro'yxat ko'rinishida annotate qilinadi (N+1 bo'lmasin),
     # bitta son uchun to'g'ridan-to'g'ri hisoblanadi.
@@ -286,12 +301,82 @@ class AdminIssueSerializer(serializers.ModelSerializer):
         model  = Issue
         fields = (
             'id', 'journal', 'journal_title',
-            'volume', 'number', 'year', 'season', 'date_label',
+            'volume', 'number', 'year', 'date_label',
             'palette', 'is_current', 'is_upcoming',
             'total_pages', 'views', 'editorial_note', 'editor_name',
-            'article_count', 'cover_image_url', 'pdf_file_url', 'pdf_size', 'doi_suffix',
+            'article_count', 'cover_image_url', 'pdf_file_url', 'pdf_size',
             'parsed_pending', 'parsed_total', 'created_at',
         )
         read_only_fields = ('id', 'created_at', 'journal_title', 'article_count', 'views',
-                            'cover_image_url', 'pdf_file_url', 'pdf_size', 'doi_suffix',
+                            'cover_image_url', 'pdf_file_url', 'pdf_size',
                             'parsed_pending', 'parsed_total')
+
+
+class AdminArticleEditSerializer(serializers.ModelSerializer):
+    """Admin panel: bitta maqolani tahrirlash sahifasi (GET javobi)."""
+    authors         = serializers.SerializerMethodField()
+    author_names    = serializers.SerializerMethodField()
+    keywords        = serializers.SerializerMethodField()
+    category        = serializers.SerializerMethodField()
+    issue           = serializers.SerializerMethodField()
+    source_file_url = serializers.SerializerMethodField()
+    file_name       = serializers.SerializerMethodField()
+
+    def get_authors(self, obj) -> list:
+        ordered = obj.authors.all().order_by('articleauthor__order')
+        return AdminAuthorBriefSerializer(ordered, many=True, context=self.context).data
+
+    def get_author_names(self, obj) -> list:
+        return obj.author_names_list
+
+    def get_keywords(self, obj) -> str:
+        return ', '.join(obj.keywords.order_by('name').values_list('name', flat=True))
+
+    def get_category(self, obj):
+        return {'id': str(obj.category.id), 'name': obj.category.name} if obj.category else None
+
+    def get_issue(self, obj):
+        i = obj.issue
+        if not i:
+            return None
+        return {'id': str(i.id), 'number': i.number, 'year': i.year, 'volume': i.volume}
+
+    def get_source_file_url(self, obj):
+        return _abs_url(obj.source_file, self.context)
+
+    def get_file_name(self, obj):
+        import os
+        return os.path.basename(obj.source_file.name) if obj.source_file else None
+
+    class Meta:
+        model  = Article
+        fields = (
+            'id', 'title', 'slug', 'excerpt', 'references', 'udk', 'language',
+            'page_start', 'page_end', 'pages', 'views',
+            'authors', 'author_names', 'keywords', 'category', 'issue',
+            'source_file_url', 'file_name', 'published_at',
+        )
+
+
+class AdminAuthorBriefSerializer(serializers.ModelSerializer):
+    """Muallif tanlagich (qidiruv natijasi va tanlangan qator) uchun qisqa profil."""
+    article_count = serializers.SerializerMethodField()
+    avatar_url    = serializers.SerializerMethodField()
+    is_telegram   = serializers.SerializerMethodField()
+
+    def get_article_count(self, obj) -> int:
+        v = getattr(obj, '_article_count', None)
+        return v if v is not None else obj.articles.count()
+
+    def get_avatar_url(self, obj):
+        return _abs_url(obj.avatar, self.context)
+
+    def get_is_telegram(self, obj) -> bool:
+        return obj.telegram_chat_id is not None
+
+    class Meta:
+        model  = Author
+        fields = (
+            'id', 'name', 'slug', 'initials', 'role', 'org',
+            'avatar_idx', 'avatar_url', 'source', 'article_count', 'is_telegram',
+        )

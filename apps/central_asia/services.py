@@ -29,8 +29,6 @@ def upsert_post(data: PostData) -> tuple[str, CentralAsiaPost]:
     post.excerpt         = data.excerpt or post.excerpt
     if data.content_html:
         post.content = data.content_html
-    if data.doi:
-        post.doi = data.doi[:200]
 
     # Manba view — HAR SAFAR yangilanadi (bizning `views_local` alohida)
     post.views_scraped   = max(int(data.views or 0), 0)

@@ -36,7 +36,6 @@ class CentralAsiaPost(BaseModel):
     author_line = models.CharField(max_length=500, blank=True, verbose_name='Muallif (matn)')
     excerpt     = models.TextField(blank=True, verbose_name='Qisqacha mazmun')
     content     = models.TextField(blank=True, verbose_name='Tarkib (HTML)')
-    doi         = models.CharField(max_length=200, blank=True, verbose_name='DOI')
 
     image = models.ImageField(
         upload_to='central_asia/%Y/%m/', null=True, blank=True,

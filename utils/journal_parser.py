@@ -15,7 +15,10 @@ Har bir element (candidate):
       "author_name": str, "extra_info": str,
       "start_page": int|None, "end_page": int|None,
       "article_pdf_bytes": bytes, "photo_png_bytes": bytes|None,
+      "authors": [{"name": str, "info": str, "photo_png_bytes": bytes|None}, ...],
     }
+`author_name` — mundarijadagi mualliflar vergul bilan; `authors` — har biri alohida
+(lavozim va rasm o'z bylineidan), `extra_info`/`photo_png_bytes` — birinchi muallifniki.
 
 Hech qanday LLM yoki tashqi servis ishlatilmaydi — faqat PyMuPDF (fitz).
 """
@@ -45,15 +48,41 @@ FIT_PAGE_TO_CONTENT = True
 # --------------------------------------------------------------------------
 # Yordamchi funksiyalar (dedup uchun ham eksport qilinadi)
 # --------------------------------------------------------------------------
+# PDF matnida lotin so'z ichida ko'rinishi bir xil kirill harf uchraydi
+# («JО‘RAYEVA» — kirill О). Solishtirishda ular lotinga tenglashtiriladi.
+_HOMOGLYPHS = str.maketrans("АВЕКМНОРСТХ", "ABEKMHOPCTX")
+
+
 def normalize(s: str) -> str:
     """Solishtirish uchun: bosh harf, faqat harf/raqam, apostroflarsiz."""
     s = s.replace("ʻ", "").replace("‘", "").replace("’", "")
     s = s.replace("'", "").replace("`", "")
     out = []
-    for ch in s.upper():
+    for ch in s.upper().translate(_HOMOGLYPHS):
         if ch.isalnum():
             out.append(ch)
     return "".join(out)
+
+
+_AUTHOR_SEP_RE = re.compile(r"\s*(?:[,;\n]|\s(?:va|и|and)\s|&)\s*", re.IGNORECASE)
+
+
+def split_author_names(raw: str) -> list:
+    """Mundarijadagi «A, B va C» qatorini alohida ismlarga bo'ladi.
+    'Sherbek NORMATOV,  Dildora JO‘RAYEVA' -> ['Sherbek NORMATOV', 'Dildora JO‘RAYEVA']
+    Bosh harflar ('Ivanov I.I., Petrov P.P.') buzilmaydi — ular vergulsiz.
+    """
+    out, seen = [], set()
+    for part in _AUTHOR_SEP_RE.split(raw or ""):
+        name = re.sub(r"\s+", " ", part).strip(" ,;")
+        if not name or not any(c.isalpha() for c in name):
+            continue
+        key = normalize(name)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(name)
+    return out
 
 
 def surname_token(full_name: str) -> str:
@@ -290,10 +319,11 @@ def render_article_pdf_bytes(src_doc, bands, page_w, page_h) -> bytes:
 # --------------------------------------------------------------------------
 # 6) Meta ma'lumot + rasm ajratish
 # --------------------------------------------------------------------------
-def extract_meta(src_doc, article, page_w, page_h):
-    """Maqola ichidan: ism (byline), lavozim qatorlari, rasm bbox."""
+def find_name_span(src_doc, article):
+    """Maqola ichidan muallif bylineini (qalin, kichik shrift, familiya bor) topadi."""
     sname = normalize(surname_token(article["author"]))
-    name_span = None
+    if not sname:
+        return None
     search_idx = [article["idx"]] + [b[0] for b in article["bands"]
                                      if b[0] != article["idx"]]
     seen = []
@@ -304,10 +334,24 @@ def extract_meta(src_doc, article, page_w, page_h):
         for s in page_spans(src_doc[i]):
             if ("Bold" in s["font"] and s["size"] <= TITLE_MIN_SIZE
                     and normalize(s["text"]).find(sname) >= 0):
-                name_span = {"idx": i, "rect": s["bbox"], "text": s["text"].strip()}
-                break
-        if name_span:
-            break
+                return {"idx": i, "rect": s["bbox"], "text": s["text"].strip()}
+    return None
+
+
+def _center(r):
+    return (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2
+
+
+def extract_meta(src_doc, article, page_w, page_h, stop_names=(), others=()):
+    """Maqola ichidan: ism (byline), lavozim qatorlari, rasm bbox.
+
+    `stop_names` — shu maqoladagi boshqa mualliflarning familiyalari
+    (normalize qilingan): lavozim qatorlari ularning bylineiga yetganda to'xtaydi.
+    `others` — boshqa mualliflarning byline spanlari: ikki muallif yonma-yon
+    (ikki ustun) bo'lsa, har biriga faqat o'z ustunidagi qatorlar va o'ziga
+    yaqin rasm tegadi.
+    """
+    name_span = find_name_span(src_doc, article)
 
     info_lines = []
     photo_rect = None
@@ -315,12 +359,21 @@ def extract_meta(src_doc, article, page_w, page_h):
     if name_span:
         pidx = name_span["idx"]
         nrect = name_span["rect"]
-        name_cy = (nrect.y0 + nrect.y1) / 2
-        name_cx = (nrect.x0 + nrect.x1) / 2
+        name_cx, name_cy = _center(nrect)
+        # Shu sahifada, taxminan shu qatorda turgan boshqa mualliflar
+        row_mates = [_center(o["rect"]) for o in others
+                     if o and o["idx"] == pidx and abs(_center(o["rect"])[1] - name_cy) < 60
+                     and o["rect"] != nrect]
+
+        def closer_to_other(cx):
+            d_self = abs(cx - name_cx)
+            return any(abs(cx - ox) < d_self for ox, _ in row_mates)
+
         spans = page_spans(src_doc[pidx])
         cand = [s for s in spans
                 if s["bbox"].y0 > name_cy
                 and abs((s["bbox"].x0 + s["bbox"].x1) / 2 - name_cx) < 170
+                and not closer_to_other((s["bbox"].x0 + s["bbox"].x1) / 2)
                 and s["size"] >= 9.0]
         lines = {}
         for s in cand:
@@ -344,16 +397,20 @@ def extract_meta(src_doc, article, page_w, page_h):
         for li in line_items:
             if li["y0"] - prev_y > 16:  # paragraf bo'shlig'i -> body boshlandi
                 break
+            nli = normalize(li["text"])
+            if any(s and s in nli for s in stop_names):  # keyingi muallif bylinei
+                break
             info_lines.append(li["text"])
             prev_y = li["y1"]
 
         best = None
         for r in page_images(src_doc[pidx]):
-            rcy = (r.y0 + r.y1) / 2
+            rcx, rcy = _center(r)
             overlaps_name = not (r.x1 < nrect.x0 or r.x0 > nrect.x1)
             if (abs(rcy - name_cy) <= 120 and not overlaps_name
-                    and r.width < page_w * 0.6):
-                d = abs(rcy - name_cy)
+                    and r.width < page_w * 0.6 and not closer_to_other(rcx)):
+                # Vertikal + gorizontal masofa: yonma-yon mualliflarda o'z rasmi tanlanadi
+                d = abs(rcy - name_cy) + abs(rcx - name_cx)
                 if best is None or d < best[0]:
                     best = (d, r)
         if best:
@@ -423,17 +480,32 @@ def parse_journal(pdf_source) -> list[dict]:
 
         results = []
         for k, a in enumerate(articles, 1):
-            meta = extract_meta(doc, a, page_w, page_h)
+            # «A, B» — har bir muallifning lavozimi va rasmi alohida qidiriladi
+            names = split_author_names(a["author"]) or [a["author"]]
+            surnames = [normalize(surname_token(n)) for n in names]
+            spans = [find_name_span(doc, {**a, "author": n}) if len(names) > 1 else None
+                     for n in names]
+            authors, used_rects = [], []
+            for j, name in enumerate(names):
+                meta = extract_meta(
+                    doc, {**a, "author": name}, page_w, page_h,
+                    stop_names=[s for t, s in enumerate(surnames) if t != j],
+                    others=[sp for t, sp in enumerate(spans) if t != j and sp],
+                )
+                photo_bytes = None
+                pr = meta["photo_rect"]
+                # Bitta rasm ikki muallifga tushib qolmasin
+                if pr is not None and not any(pr[0] == u[0] and pr[1] == u[1] for u in used_rects):
+                    used_rects.append(pr)
+                    try:
+                        photo_bytes = export_clip_png_bytes(doc, pr[0], pr[1])
+                    except Exception:
+                        photo_bytes = None
+                authors.append({"name": name, "info": meta["info"],
+                                "photo_png_bytes": photo_bytes})
 
             article_pdf = render_article_pdf_bytes(doc, a["bands"], page_w, page_h)
-
-            photo_bytes = None
-            if meta["photo_rect"] is not None:
-                pidx, prect = meta["photo_rect"]
-                try:
-                    photo_bytes = export_clip_png_bytes(doc, pidx, prect)
-                except Exception:
-                    photo_bytes = None
+            photo_bytes = authors[0]["photo_png_bytes"]
 
             start_folio = a["folio"]
             end_folio = None
@@ -449,8 +521,9 @@ def parse_journal(pdf_source) -> list[dict]:
                 "section": a["section"],
                 "title": a["title_toc"] or a["title_body"],
                 "title_body": a["title_body"],
-                "author_name": a["author"],
-                "extra_info": meta["info"],
+                "author_name": ", ".join(names),
+                "extra_info": authors[0]["info"],
+                "authors": authors,
                 "start_page": start_folio,
                 "end_page": end_folio,
                 "article_pdf_bytes": article_pdf,

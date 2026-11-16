@@ -6,9 +6,18 @@ from .models import Author
 
 
 class AuthorListSerializer(serializers.ModelSerializer):
-    article_count = serializers.IntegerField(read_only=True)
-    total_views   = serializers.IntegerField(read_only=True)
+    article_count = serializers.SerializerMethodField()
+    total_views   = serializers.SerializerMethodField()
     avatar_url    = serializers.SerializerMethodField()
+
+    # Ro'yxatda annotatsiyadan (bitta so'rov), aks holda model xossasidan
+    def get_article_count(self, obj) -> int:
+        n = getattr(obj, 'n_articles', None)
+        return n if n is not None else obj.article_count
+
+    def get_total_views(self, obj) -> int:
+        n = getattr(obj, 'n_views', None)
+        return n if n is not None else obj.total_views
 
     class Meta:
         model  = Author

@@ -6,7 +6,7 @@ Sayt tuzilishi (2026-yil):
   Detail:  https://einfolib.uz/post/<slug>
 
 Har bir card ichida sarlavha, ko'rish soni, quote soni bor.
-Detail'da esa `.post-content` — asosiy HTML matn, `.doi` va meta ma'lumot.
+Detail'da esa `.post-content` — asosiy HTML matn va meta ma'lumot.
 
 Bu modul hech qanday Django ORM'ga bog'lanmaydi — faqat toza dict'lar qaytaradi.
 Saqlash mantiqi `services.py` da.
@@ -51,7 +51,6 @@ class CardData:
 @dataclass
 class PostData(CardData):
     content_html: str = ''
-    doi:          str = ''
 
 
 @dataclass
@@ -185,9 +184,9 @@ def _page_url(page: int) -> str:
 
 # ── Detail page ──────────────────────────────────────────────────────────────
 
-def _parse_detail(soup: BeautifulSoup) -> tuple[str, str, str, int, int]:
+def _parse_detail(soup: BeautifulSoup) -> tuple[str, str, int, int]:
     """
-    Detail sahifadan (content_html, doi, author_line, views, quote_number) qaytaradi.
+    Detail sahifadan (content_html, author_line, views, quote_number) qaytaradi.
     """
     # Content
     body = soup.select_one('div.post-content')
@@ -197,16 +196,6 @@ def _parse_detail(soup: BeautifulSoup) -> tuple[str, str, str, int, int]:
         for tag in body.select('script, iframe, ins, .adsbygoogle'):
             tag.decompose()
         content_html = body.decode_contents().strip()
-
-    # DOI
-    doi = ''
-    doi_box = soup.select_one('div.doi')
-    if doi_box:
-        # ikkinchi element — DOI kodi
-        text = doi_box.get_text(' ', strip=True)
-        m = re.search(r'10\.\S+', text)
-        if m:
-            doi = m.group(0)
 
     # Author line
     author_line = ''
@@ -225,7 +214,7 @@ def _parse_detail(soup: BeautifulSoup) -> tuple[str, str, str, int, int]:
         if cc:
             quote_num = _to_int(cc.get_text(strip=True))
 
-    return content_html, doi, author_line, views, quote_num
+    return content_html, author_line, views, quote_num
 
 
 # ── Public API ───────────────────────────────────────────────────────────────
@@ -303,9 +292,8 @@ def scrape_category(
                 try:
                     time.sleep(BETWEEN_REQUESTS)
                     d_soup = _fetch(session, card.source_url)
-                    content_html, doi, author_line, views, quote_num = _parse_detail(d_soup)
+                    content_html, author_line, views, quote_num = _parse_detail(d_soup)
                     post.content_html = content_html
-                    post.doi          = doi
                     if author_line:
                         post.author_line = author_line
                     if views:

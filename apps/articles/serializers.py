@@ -53,7 +53,7 @@ class ArticleListSerializer(serializers.ModelSerializer):
     class Meta:
         model  = Article
         fields = (
-            'id', 'title', 'slug', 'excerpt', 'language', 'doi',
+            'id', 'title', 'slug', 'excerpt', 'language',
             'category', 'authors', 'author_label', 'author_names',
             'year', 'quarter', 'issue_id', 'issue_number', 'issue_year', 'issue_cover_url',
             'page_start', 'page_end',
@@ -159,7 +159,6 @@ class ArticleDetailSerializer(ArticleListSerializer):
             'volume':     {'type': 'integer'},
             'number':     {'type': 'integer'},
             'year':       {'type': 'integer'},
-            'season':     {'type': 'string'},
             'date_label': {'type': 'string'},
         },
     })
@@ -176,7 +175,6 @@ class ArticleDetailSerializer(ArticleListSerializer):
             'volume':          i.volume,
             'number':          i.number,
             'year':            i.year,
-            'season':          i.season,
             'date_label':      i.date_label,
             'cover_image_url': cover,
             'journal_id':      str(i.journal_id) if i.journal_id else None,
@@ -191,12 +189,11 @@ class ArticleTocSerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = Article
-        fields = ('id', 'title', 'slug', 'authors', 'page_start', 'page_end', 'views', 'image_url', 'doi')
+        fields = ('id', 'title', 'slug', 'authors', 'page_start', 'page_end', 'views', 'image_url')
 
     @extend_schema_field({'type': 'array', 'items': {'type': 'string'}})
     def get_authors(self, obj):
-        names = [a.name for a in obj.authors.all()]
-        return names or obj.author_names_list
+        return obj.all_author_names
 
     @extend_schema_field({'type': 'string', 'nullable': True})
     def get_image_url(self, obj) -> str | None:

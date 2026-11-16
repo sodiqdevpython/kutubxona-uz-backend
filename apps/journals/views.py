@@ -21,7 +21,7 @@ class IssueViewSet(CachedListMixin, viewsets.ReadOnlyModelViewSet):
     queryset = Issue.objects.select_related('journal').prefetch_related('articles')
     serializer_class = IssueSerializer
     filter_backends  = [DjangoFilterBackend]
-    filterset_fields = ['year', 'season', 'is_current', 'is_upcoming']
+    filterset_fields = ['year', 'is_current', 'is_upcoming']
     pagination_class = None
 
     def get_serializer_class(self):

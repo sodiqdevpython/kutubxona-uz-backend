@@ -5,26 +5,26 @@ from .models import Journal, Issue
 class IssueInline(admin.TabularInline):
     model  = Issue
     extra  = 0
-    fields = ('volume', 'number', 'year', 'season', 'date_label', 'palette', 'pdf_file', 'is_current', 'is_upcoming')
+    fields = ('number', 'year', 'volume', 'date_label', 'palette', 'pdf_file', 'is_current', 'is_upcoming')
 
 
 @admin.register(Journal)
 class JournalAdmin(admin.ModelAdmin):
-    list_display = ('title', 'issn')
+    list_display = ('title',)
     inlines      = [IssueInline]
 
 
 @admin.register(Issue)
 class IssueAdmin(admin.ModelAdmin):
-    list_display  = ('__str__', 'year', 'season', 'has_pdf', 'total_pages', 'views',
+    list_display  = ('__str__', 'year', 'has_pdf', 'total_pages', 'views',
                      'is_current', 'is_upcoming', 'article_count')
-    list_filter   = ('year', 'season', 'is_current', 'is_upcoming')
+    list_filter   = ('year', 'is_current', 'is_upcoming')
     list_editable = ('is_current', 'is_upcoming')
     readonly_fields = ('views',)
 
     fieldsets = (
         ('Asosiy', {
-            'fields': ('journal', 'volume', 'number', 'year', 'season', 'date_label', 'palette'),
+            'fields': ('journal', 'number', 'year', 'volume', 'date_label', 'palette'),
         }),
         ('Fayllar', {
             'fields': ('cover_image', 'pdf_file'),

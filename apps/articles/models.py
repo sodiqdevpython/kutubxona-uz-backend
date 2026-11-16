@@ -152,9 +152,7 @@ class Article(BaseModel):
     # Jurnaldagi bet oralig'i (mundarijada «12–19» ko'rinishida chiqadi)
     page_start  = models.PositiveIntegerField(null=True, blank=True, verbose_name='Boshlanish beti')
     page_end    = models.PositiveIntegerField(null=True, blank=True, verbose_name='Tugash beti')
-    doi         = models.CharField(max_length=100, blank=True, verbose_name='DOI',
-                                   help_text='Songa biriktirilganda avtomatik: 10.62499/kutubxona.<yil>.<son>.<NN>')
-    udk         = models.CharField(max_length=50, blank=True, verbose_name='UDK')
+    udk        = models.CharField(max_length=50, blank=True, verbose_name='UDK')
     min_read    = models.PositiveIntegerField(default=5,  verbose_name="O'qish (daqiqa)")
     cites       = models.PositiveIntegerField(default=0,  verbose_name='Iqtiboslar')
     views       = models.PositiveIntegerField(default=0,  verbose_name="Ko'rishlar")
@@ -259,6 +257,23 @@ class Article(BaseModel):
                 out.append(name)
         return out
 
+    @property
+    def all_author_names(self) -> list[str]:
+        """Profilli mualliflar (tartib bilan), keyin profilsiz matn nomlari."""
+        names = [a.name for a in self.authors.all().order_by('articleauthor__order')]
+        seen = {n.lower() for n in names}
+        return names + [n for n in self.author_names_list if n.lower() not in seen]
+
+    def set_authors(self, authors) -> None:
+        """Profillarni berilgan tartibda biriktiradi (eskilari o'rniga)."""
+        ArticleAuthor.objects.filter(article=self).delete()
+        seen = set()
+        for i, author in enumerate(a for a in authors if a is not None):
+            if author.pk in seen:
+                continue
+            seen.add(author.pk)
+            ArticleAuthor.objects.create(article=self, author=author, order=i)
+
 
 # ── Telegram orqali yuborilgan maqolalar ──────────────────────────────────────
 
@@ -362,8 +377,10 @@ class ParsedArticle(BaseModel):
     order       = models.PositiveSmallIntegerField(default=0, verbose_name='Tartib')
     section     = models.CharField(max_length=300, blank=True, verbose_name="Bo'lim")
     title       = models.CharField(max_length=500, blank=True, verbose_name='Sarlavha')
-    author_name = models.CharField(max_length=200, blank=True, verbose_name='Ism familiya')
+    author_name = models.CharField(max_length=500, blank=True, verbose_name='Mualliflar (vergul bilan)')
     extra_info  = models.TextField(blank=True, verbose_name="Qo'shimcha ma'lumot")
+    # Har bir muallif alohida: [{"name", "info", "photo": <storage yo'li>}]
+    authors_meta = models.JSONField(default=list, blank=True, verbose_name="Mualliflar (parser)")
     start_page  = models.PositiveIntegerField(null=True, blank=True, verbose_name='Boshlanish bet')
     end_page    = models.PositiveIntegerField(null=True, blank=True, verbose_name='Tugash bet')
 

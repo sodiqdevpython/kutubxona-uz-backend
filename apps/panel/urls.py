@@ -15,6 +15,8 @@ urlpatterns = [
 
     # ── Mualliflar ────────────────────────────────────────────────────────────
     path('authors/',          views.AdminAuthorListView.as_view(),   name='admin-author-list'),
+    path('authors/search/',   views.AdminAuthorSearchView.as_view(), name='admin-author-search'),
+    path('authors/resolve/',  views.AdminAuthorResolveView.as_view(), name='admin-author-resolve'),
     path('authors/<uuid:pk>/', views.AdminAuthorDetailView.as_view(), name='admin-author-detail'),
 
     # ── Topshirishlar ─────────────────────────────────────────────────────────
@@ -30,6 +32,7 @@ urlpatterns = [
 
     # ── Maqola (qo'lda yaratish + AI o'qitish/o'chirish) ─────────────────────
     path('articles/',                    views.AdminArticleCreateView.as_view(),  name='admin-article-create'),
+    path('articles/<uuid:pk>/',          views.AdminArticleDetailView.as_view(),  name='admin-article-detail'),
     path('articles/<uuid:pk>/train-ai/', views.AdminArticleTrainAIView.as_view(), name='admin-article-train-ai'),
 
     # ── Jurnal sonlari ────────────────────────────────────────────────────────

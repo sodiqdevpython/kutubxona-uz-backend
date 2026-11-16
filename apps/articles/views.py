@@ -98,7 +98,7 @@ class ArticleViewSet(CachedListMixin, viewsets.ReadOnlyModelViewSet):
     )
     filter_backends  = [DjangoFilterBackend, FoldedSearchFilter, ArticleOrderingFilter]
     filterset_class  = ArticleFilter
-    search_fields    = ['title', 'excerpt', 'author_names', 'authors__name', 'keywords__name', 'doi']
+    search_fields    = ['title', 'excerpt', 'author_names', 'authors__name', 'keywords__name']
     ordering_fields  = ['created_at', 'views', 'cites', 'published_at', 'issue__year', 'issue__number', 'page_start', 'title']
     # Default: arxiv yili (jurnal soni) bo'yicha — eng yangi yil tepada, son ichida
     # jurnaldagi bet tartibida; create/assign vaqti bo'yicha emas.

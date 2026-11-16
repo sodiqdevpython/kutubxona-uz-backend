@@ -40,7 +40,7 @@ class IssueSerializer(serializers.ModelSerializer):
     class Meta:
         model  = Issue
         fields = (
-            'id', 'volume', 'number', 'year', 'season',
+            'id', 'volume', 'number', 'year',
             'date_label', 'palette', 'is_current', 'is_upcoming',
             'article_count', 'total_pages', 'views',
             'cover_image_url', 'pdf_file_url', 'pdf_size',
@@ -60,11 +60,10 @@ class IssueDetailSerializer(IssueSerializer):
       • mundarija — yo'nalishlar bo'yicha guruhlangan, bet oralig'i bilan
       • sondagi yo'nalishlar soni, tillar
       • oldingi / keyingi son (navigatsiya tugmalari uchun)
-      • jurnal ISSN va PDF hajmi
+      • PDF hajmi
     """
     editorial_note = serializers.CharField(read_only=True)
     editor_name    = serializers.CharField(read_only=True)
-    issn           = serializers.SerializerMethodField()
     sections       = serializers.SerializerMethodField()
     categories     = serializers.SerializerMethodField()
     languages      = serializers.SerializerMethodField()
@@ -73,12 +72,9 @@ class IssueDetailSerializer(IssueSerializer):
 
     class Meta(IssueSerializer.Meta):
         fields = IssueSerializer.Meta.fields + (
-            'editorial_note', 'editor_name', 'issn',
+            'editorial_note', 'editor_name',
             'sections', 'categories', 'languages', 'prev_issue', 'next_issue',
         )
-
-    def get_issn(self, obj) -> str:
-        return obj.journal.issn if obj.journal_id else ''
 
     # ── Mundarija ────────────────────────────────────────────────────────────
 
@@ -156,4 +152,4 @@ class JournalSerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = Journal
-        fields = ('id', 'title', 'issn', 'issues')
+        fields = ('id', 'title', 'issues')

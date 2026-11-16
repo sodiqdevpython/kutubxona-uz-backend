@@ -12,7 +12,7 @@ class CentralAsiaPostListSerializer(serializers.ModelSerializer):
         fields = (
             'id', 'title', 'slug', 'author_line', 'excerpt', 'image_url',
             'views_scraped', 'views_local', 'total_views', 'quote_number',
-            'doi', 'source_category', 'source_url', 'published_at', 'created_at',
+            'source_category', 'source_url', 'published_at', 'created_at',
         )
 
     def get_image_url(self, obj) -> str | None:
