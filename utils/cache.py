@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 NS_CATALOG      = 'catalog'       # maqolalar, yo'nalishlar, jurnal sonlari
 NS_AUTHORS      = 'authors'       # mualliflar
 NS_CENTRAL_ASIA = 'central_asia'  # einfolib parser postlari
+NS_RULES        = 'rules'         # «Qoidalar» menyusi
 
 _VERSION_KEY = 'cachens:{}'
 # Versiya kaliti uzoq yashaydi, lekin muddatsiz emas — Redis'da
@@ -67,7 +68,7 @@ def bump(namespace: str) -> None:
 
 
 def bump_all() -> None:
-    for ns in (NS_CATALOG, NS_AUTHORS, NS_CENTRAL_ASIA):
+    for ns in (NS_CATALOG, NS_AUTHORS, NS_CENTRAL_ASIA, NS_RULES):
         bump(ns)
 
 
@@ -165,6 +166,7 @@ def register_invalidation() -> None:
         ('journals.Issue',              NS_CATALOG),
         ('authors.Author',              NS_AUTHORS),
         ('central_asia.CentralAsiaPost', NS_CENTRAL_ASIA),
+        ('rules.RulePage',              NS_RULES),
     ]
 
     for label, namespace in targets:

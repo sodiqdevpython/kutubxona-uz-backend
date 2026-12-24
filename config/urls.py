@@ -81,6 +81,9 @@ urlpatterns = [
     # Central Asia (einfolib.uz'dan parse qilinadi)
     path('api/', include('apps.central_asia.urls')),
 
+    # «Qoidalar» sahifalari
+    path('api/', include('apps.rules.urls')),
+
     # Hamkor API (tashqi xizmatlar — access/refresh token bilan)
     path('api/partner/', include('apps.partner.urls')),
 

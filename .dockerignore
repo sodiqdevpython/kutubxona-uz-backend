@@ -12,3 +12,5 @@ staticfiles/
 *.log
 .pytest_cache/
 .mypy_cache/
+# Fayllarning sana qo'shilgan nusxalari: migrations/ ichida Django ularni ham migratsiya deb o'qiydi
+**/*_20[0-9][0-9][0-9][0-9][0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9]*

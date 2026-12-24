@@ -31,6 +31,7 @@ INSTALLED_APPS = [
     'corsheaders',
     'django_filters',
     'drf_spectacular',
+    'tinymce',
     # Chiqib ketilgan (logout qilingan) refresh tokenlarni bekor qilish uchun
     'rest_framework_simplejwt.token_blacklist',
     # Local apps
@@ -42,6 +43,7 @@ INSTALLED_APPS = [
     'apps.chat',
     'apps.central_asia',
     'apps.partner',
+    'apps.rules',
 ]
 
 MIDDLEWARE = [
@@ -281,6 +283,28 @@ SPECTACULAR_SETTINGS = {
     # Har bir chaqiruvda takrorlanadigan "unable to guess serializer" xabarlari
     # ProjectAutoSchema orqali bostirilgan (utils/schema.py).
     'ENUM_NAME_OVERRIDES': {},
+}
+
+# ── TinyMCE (Django admin'dagi matn muharriri — «Qoidalar») ───────────────────
+TINYMCE_DEFAULT_CONFIG = {
+    'license_key': 'gpl',
+    'language': 'uz',
+    'height': 480,
+    'width': '100%',
+    'menubar': 'edit view insert format table',
+    'plugins': 'autolink lists link image table code fullscreen searchreplace wordcount charmap',
+    'toolbar': 'undo redo | blocks | bold italic underline strikethrough | '
+               'alignleft aligncenter alignright alignjustify | bullist numlist outdent indent | '
+               'link image table | removeformat code fullscreen',
+    # Sahifa sarlavhasi (h1) alohida maydonda
+    'block_formats': 'Matn=p; Sarlavha 2=h2; Sarlavha 3=h3; Sarlavha 4=h4; Iqtibos=blockquote',
+    # Havolalar muharrir tomonidan nisbiy yo'lga aylantirilmasin
+    'convert_urls': False,
+    'link_default_target': '_blank',
+    # Rasm base64 ko'rinishida bazaga tushib qolmasin — rasm manzil (URL) orqali qo'yiladi
+    'paste_data_images': False,
+    'promotion': False,
+    'branding': False,
 }
 
 # ── Telegram Bot ─────────────────────────────────────────────────────────────

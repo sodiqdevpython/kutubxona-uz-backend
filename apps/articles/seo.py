@@ -15,6 +15,7 @@ from xml.sax.saxutils import escape
 
 from apps.authors.models import Author, AuthorAlias
 from apps.central_asia.models import CentralAsiaPost
+from apps.rules.models import RulePage
 from apps.journals.models import Issue
 
 from .models import Article
@@ -66,6 +67,8 @@ def sitemap_xml(request):
         entries.append((f'{site}/authors/{author.slug}', author.updated_at))
     for post in CentralAsiaPost.objects.filter(is_published=True).only('slug', 'updated_at'):
         entries.append((f'{site}/central-asia/{post.slug}', post.updated_at))
+    for rule in RulePage.objects.filter(is_published=True).only('slug', 'updated_at'):
+        entries.append((f'{site}/rules/{rule.slug}', rule.updated_at))
 
     body = ['<?xml version="1.0" encoding="UTF-8"?>',
             '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
